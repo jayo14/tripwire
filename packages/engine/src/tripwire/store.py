@@ -74,13 +74,28 @@ class TripwireStore:
                     break
                 cypher, params, fut = item
                 try:
-                    cursor_res = conn.execute(cypher, params)
-                    rows = [
-                        {k: _normalize_value(v) for k, v in dict(row).items()}
-                        for row in cursor_res
-                    ]
-                    conn.commit()
-                    fut.set_result(rows)
+                    if cypher == "__BATCH_FIRST_MATCH__":
+                        queries = params["queries"]
+                        matched: dict[str, Any] | None = None
+                        for q_id, q_cypher, q_params in queries:
+                            cursor_res = conn.execute(q_cypher, q_params)
+                            rows = [
+                                {k: _normalize_value(v) for k, v in dict(row).items()}
+                                for row in cursor_res
+                            ]
+                            if rows:
+                                matched = {"policy_id": q_id, "row": rows[0]}
+                                break
+                        fut.set_result([matched] if matched else [])
+                    else:
+                        cursor_res = conn.execute(cypher, params)
+                        rows = [
+                            {k: _normalize_value(v) for k, v in dict(row).items()}
+                            for row in cursor_res
+                        ]
+                        if not cypher.lstrip().upper().startswith("MATCH ") or "CREATE " in cypher.upper() or "SET " in cypher.upper():
+                            conn.commit()
+                        fut.set_result(rows)
                 except Exception as exc:
                     try:
                         conn.rollback()
@@ -97,6 +112,17 @@ class TripwireStore:
         fut: Future[list[dict[str, Any]]] = Future()
         self._queue.put((cypher, params or {}, fut))
         return fut.result()
+
+    def execute_first_match(
+        self, queries: list[tuple[str, str, dict[str, Any]]]
+    ) -> dict[str, Any] | None:
+        """Evaluate multiple read-only Cypher queries in one actor pass, returning the first match."""
+        if self._closed:
+            raise RuntimeError("TripwireStore is closed.")
+        fut: Future[list[dict[str, Any]]] = Future()
+        self._queue.put(("__BATCH_FIRST_MATCH__", {"queries": queries}, fut))
+        res = fut.result()
+        return res[0] if res else None
 
     def _initialize_schema(self) -> None:
         for stmt in _SCHEMA_INDEXES:

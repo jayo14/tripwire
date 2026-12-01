@@ -202,11 +202,13 @@ def evaluate_policies(
 ) -> tuple[PolicyDenial | None, float]:
     """Run all enabled Cypher policies against a proposed ToolCall."""
     active_policies = policies or DEFAULT_POLICIES
+    by_id = {p.id: p for p in active_policies}
+    queries = [(p.id, p.cypher, {"call_id": call_id}) for p in active_policies]
+
     t0 = time.perf_counter()
-    for policy in active_policies:
-        rows = store.execute(policy.cypher, {"call_id": call_id})
-        if rows:
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            return _format_denial(policy, rows[0], elapsed_ms), round(elapsed_ms, 3)
+    match = store.execute_first_match(queries)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    if match is not None:
+        policy = by_id[match["policy_id"]]
+        return _format_denial(policy, match["row"], elapsed_ms), round(elapsed_ms, 3)
     return None, round(elapsed_ms, 3)

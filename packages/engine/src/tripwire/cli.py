@@ -147,3 +147,7 @@ def mcp(
     target_ws = workspace or (root / ".tripwire-workspace")
     server = create_mcp_server(db_path=target_db, workspace=target_ws)
     server.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    app()

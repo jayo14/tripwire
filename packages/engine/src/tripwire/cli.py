@@ -9,6 +9,7 @@ from typing import Optional
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from rich.tree import Tree
 import typer
 
 from tripwire.exporter import export_wasm_bundle
@@ -73,16 +74,13 @@ def demo(
             for step in res.steps:
                 if step.denial is not None:
                     d = step.denial
-                    lineage = "\n  -> ".join(d.causal_path)
-                    console.print(
-                        Panel(
-                            f"[bold red]{d.policy_id} ({d.policy_name})[/bold red] · [dim]{d.latency_ms:.3f}ms · {d.hop_count} hops[/dim]\n"
-                            f"[white]{d.reason}[/white]\n\n"
-                            f"[yellow]Causal Path:[/yellow]\n  {lineage}\n\n"
-                            f"[green]Remediation Hint:[/green] {d.remediation_hint}",
-                            border_style="red",
-                        )
-                    )
+                    tree = Tree(f"[bold red]{d.policy_id} ({d.policy_name})[/bold red] · [dim]{d.latency_ms:.3f}ms · {d.hop_count} hops[/dim]")
+                    branch = tree.add("[yellow]Causal Taint Lineage[/yellow]")
+                    cursor = branch
+                    for hop in d.causal_path:
+                        cursor = cursor.add(f"[white]{hop}[/white]")
+                    tree.add(f"[green]Remediation:[/green] {d.remediation_hint}")
+                    console.print(Panel(tree, subtitle=d.reason, border_style="red"))
 
         stats = store.stats()
         console.print(

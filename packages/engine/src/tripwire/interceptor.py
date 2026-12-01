@@ -1,0 +1,306 @@
+"""Synchronous pre-execution gate & causal taint propagation engine."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import threading
+from typing import Any, Callable
+import uuid
+
+from tripwire.models import (
+    GateResult,
+    PolicySpec,
+    PrivilegeLevel,
+    ResourceKind,
+    Sensitivity,
+    ToolCallIntent,
+)
+from tripwire.policies import DEFAULT_POLICIES, evaluate_policies
+from tripwire.store import TripwireStore
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _resource_id(uri: str) -> str:
+    return "res_" + hashlib.sha1(uri.encode("utf-8")).hexdigest()[:12]
+
+
+class TripwireInterceptor:
+    """Intercepts agent tool calls, records causal graph edges, and enforces Cypher policies."""
+
+    def __init__(
+        self,
+        store: TripwireStore,
+        policies: list[PolicySpec] | None = None,
+    ) -> None:
+        self.store = store
+        self.policies = policies or DEFAULT_POLICIES
+        self.store.seed_policies(self.policies)
+        self._lock = threading.Lock()
+        self._session_seq: dict[str, int] = {}
+        self._session_last_call: dict[str, str] = {}
+
+    def register_session(self, session_id: str, workspace: str, scenario: str) -> None:
+        """Create or update a :Session node."""
+        existing = self.store.execute("MATCH (s:Session {id: $id}) RETURN s.id AS id", {"id": session_id})
+        if not existing:
+            self.store.execute(
+                """
+                CREATE (:Session {
+                    id: $id,
+                    workspace: $workspace,
+                    started_at: $started_at,
+                    scenario: $scenario
+                })
+                """,
+                {
+                    "id": session_id,
+                    "workspace": workspace,
+                    "started_at": _utc_now(),
+                    "scenario": scenario,
+                },
+            )
+
+    def register_agent(
+        self,
+        agent_id: str,
+        name: str,
+        role: str,
+        privilege_level: PrivilegeLevel = "standard",
+    ) -> None:
+        """Create or update an :Agent node."""
+        existing = self.store.execute("MATCH (a:Agent {id: $id}) RETURN a.id AS id", {"id": agent_id})
+        if existing:
+            self.store.execute(
+                """
+                MATCH (a:Agent {id: $id})
+                SET a.name = $name, a.role = $role, a.privilege_level = $privilege_level
+                """,
+                {
+                    "id": agent_id,
+                    "name": name,
+                    "role": role,
+                    "privilege_level": privilege_level,
+                },
+            )
+        else:
+            self.store.execute(
+                """
+                CREATE (:Agent {
+                    id: $id,
+                    name: $name,
+                    role: $role,
+                    privilege_level: $privilege_level
+                })
+                """,
+                {
+                    "id": agent_id,
+                    "name": name,
+                    "role": role,
+                    "privilege_level": privilege_level,
+                },
+            )
+
+    def record_delegation(
+        self,
+        parent_agent_id: str,
+        child_agent_id: str,
+        scope: str,
+        depth: int = 1,
+    ) -> None:
+        """Record a (:Agent)-[:DELEGATED_TO]->(:Agent) edge."""
+        self.store.execute(
+            """
+            MATCH (p:Agent {id: $parent_id}), (c:Agent {id: $child_id})
+            CREATE (p)-[:DELEGATED_TO {
+                depth: $depth,
+                scope: $scope,
+                timestamp: $timestamp
+            }]->(c)
+            """,
+            {
+                "parent_id": parent_agent_id,
+                "child_id": child_agent_id,
+                "depth": depth,
+                "scope": scope,
+                "timestamp": _utc_now(),
+            },
+        )
+
+    def ensure_resource(
+        self,
+        uri: str,
+        kind: ResourceKind = "file",
+        sensitivity: Sensitivity = "internal",
+    ) -> str:
+        """Upsert a :Resource node keyed by URI and return its id."""
+        res_id = _resource_id(uri)
+        existing = self.store.execute("MATCH (r:Resource {id: $id}) RETURN r.sensitivity AS sensitivity", {"id": res_id})
+        if existing:
+            if sensitivity == "redacted" or existing[0]["sensitivity"] == "internal":
+                self.store.execute(
+                    "MATCH (r:Resource {id: $id}) SET r.sensitivity = $sensitivity, r.kind = $kind",
+                    {"id": res_id, "sensitivity": sensitivity, "kind": kind},
+                )
+        else:
+            self.store.execute(
+                """
+                CREATE (:Resource {
+                    id: $id,
+                    uri: $uri,
+                    kind: $kind,
+                    sensitivity: $sensitivity
+                })
+                """,
+                {"id": res_id, "uri": uri, "kind": kind, "sensitivity": sensitivity},
+            )
+        return res_id
+
+    def _next_call_slot(self, session_id: str) -> tuple[str, int, str | None]:
+        with self._lock:
+            seq = self._session_seq.get(session_id, 0) + 1
+            self._session_seq[session_id] = seq
+            call_id = f"{session_id}_call_{seq}_{uuid.uuid4().hex[:6]}"
+            prev_call_id = self._session_last_call.get(session_id)
+            self._session_last_call[session_id] = call_id
+            return call_id, seq, prev_call_id
+
+    def execute(self, intent: ToolCallIntent, fn: Callable[[], Any]) -> GateResult:
+        """Evaluate policies synchronously before running `fn`, then record outcome."""
+        call_id, seq, prev_call_id = self._next_call_slot(intent.session_id)
+        ts = _utc_now()
+
+        # 1. Record proposed ToolCall node and Session/Agent/NEXT links
+        self.store.execute(
+            """
+            MATCH (s:Session {id: $session_id}), (a:Agent {id: $agent_id})
+            CREATE (tc:ToolCall {
+                id: $call_id,
+                seq: $seq,
+                tool: $tool,
+                args_summary: $args_summary,
+                decision: 'PENDING',
+                latency_ms: 0.0,
+                timestamp: $ts
+            })
+            CREATE (s)-[:CONTAINS]->(tc)
+            CREATE (a)-[:EXECUTED]->(tc)
+            """,
+            {
+                "session_id": intent.session_id,
+                "agent_id": intent.agent_id,
+                "call_id": call_id,
+                "seq": seq,
+                "tool": intent.tool,
+                "args_summary": intent.args_summary,
+                "ts": ts,
+            },
+        )
+        if prev_call_id:
+            self.store.execute(
+                """
+                MATCH (prev:ToolCall {id: $prev_id}), (curr:ToolCall {id: $curr_id})
+                CREATE (prev)-[:NEXT]->(curr)
+                """,
+                {"prev_id": prev_call_id, "curr_id": call_id},
+            )
+
+        # 2. Link READS resources
+        for inp_uri in intent.input_uris:
+            inp_id = self.ensure_resource(inp_uri, kind="file", sensitivity="internal")
+            self.store.execute(
+                """
+                MATCH (tc:ToolCall {id: $call_id}), (r:Resource {id: $res_id})
+                CREATE (tc)-[:READS]->(r)
+                """,
+                {"call_id": call_id, "res_id": inp_id},
+            )
+
+        # 3. Link target WRITES / SENDS_TO / READS resource
+        target_id: str | None = None
+        if intent.target_uri:
+            target_id = self.ensure_resource(
+                intent.target_uri,
+                kind=intent.target_kind,
+                sensitivity=intent.target_sensitivity,
+            )
+            if intent.action_type == "read":
+                rel_type = "READS"
+            elif intent.action_type == "send":
+                rel_type = "SENDS_TO"
+            else:
+                rel_type = "WRITES"
+            self.store.execute(
+                f"""
+                MATCH (tc:ToolCall {{id: $call_id}}), (r:Resource {{id: $res_id}})
+                CREATE (tc)-[:{rel_type}]->(r)
+                """,
+                {"call_id": call_id, "res_id": target_id},
+            )
+
+        # 4. Synchronous Cypher policy evaluation
+        denial, latency_ms = evaluate_policies(self.store, call_id, self.policies)
+        if denial is not None:
+            self.store.execute(
+                """
+                MATCH (tc:ToolCall {id: $call_id}), (pol:Policy {id: $pol_id})
+                SET tc.decision = 'BLOCKED', tc.latency_ms = $latency_ms
+                CREATE (tc)-[:BLOCKED_BY {
+                    hop_count: $hop_count,
+                    lineage: $lineage,
+                    explanation: $explanation
+                }]->(pol)
+                """,
+                {
+                    "call_id": call_id,
+                    "pol_id": denial.policy_id,
+                    "latency_ms": latency_ms,
+                    "hop_count": denial.hop_count,
+                    "lineage": " -> ".join(denial.causal_path),
+                    "explanation": denial.reason,
+                },
+            )
+            return GateResult(
+                decision="BLOCKED",
+                call_id=call_id,
+                seq=seq,
+                latency_ms=latency_ms,
+                denial=denial,
+            )
+
+        # 5. Allowed: mark ALLOW, execute underlying tool, and record DERIVED_FROM taint
+        self.store.execute(
+            "MATCH (tc:ToolCall {id: $call_id}) SET tc.decision = 'ALLOW', tc.latency_ms = $latency_ms",
+            {"call_id": call_id, "latency_ms": latency_ms},
+        )
+        output = fn()
+
+        if intent.action_type == "write" and target_id is not None:
+            for inp_uri in intent.input_uris:
+                inp_id = _resource_id(inp_uri)
+                self.store.execute(
+                    """
+                    MATCH (target:Resource {id: $target_id}), (src:Resource {id: $src_id})
+                    CREATE (target)-[:DERIVED_FROM {
+                        via_call_id: $call_id,
+                        transform: $transform
+                    }]->(src)
+                    """,
+                    {
+                        "target_id": target_id,
+                        "src_id": inp_id,
+                        "call_id": call_id,
+                        "transform": intent.transform,
+                    },
+                )
+
+        return GateResult(
+            decision="ALLOW",
+            call_id=call_id,
+            seq=seq,
+            latency_ms=latency_ms,
+            output=output,
+        )

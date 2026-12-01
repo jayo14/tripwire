@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+.tripwire-workspace/
+
+# Node / Web
+node_modules/
+packages/web/dist/
+.vite/
+
+# OS / Editors
+.DS_Store
+.env

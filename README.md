@@ -2,6 +2,8 @@
 
 **Embedded Causal Policy & Taint Circuit-Breaker for AI Agents — powered by Relate by Neo4j.**
 
+> **Live Browser WASM Forensic Replay (Zero Install):** https://tripwire-rl.vercel.app/
+
 Tripwire embeds Relate directly inside an AI agent's tool boundary to block multi-hop data exfiltration, prompt-injection chains, and delegation privilege escalation in milliseconds—returning structured Cypher lineage paths so agents can automatically self-correct instead of crashing.
 
 ---

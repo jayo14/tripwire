@@ -13,6 +13,7 @@ build/
 node_modules/
 packages/web/dist/
 .vite/
+*.tsbuildinfo
 
 # OS / Editors
 .DS_Store

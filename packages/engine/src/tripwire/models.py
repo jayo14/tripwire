@@ -63,6 +63,7 @@ class GateResult(BaseModel):
     decision: Decision
     call_id: str
     seq: int
+    tool: str = ""
     latency_ms: float
     denial: PolicyDenial | None = None
     output: Any = None

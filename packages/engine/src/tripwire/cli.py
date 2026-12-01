@@ -1,0 +1,136 @@
+"""Typer + Rich CLI for Tripwire (demo, inspect, export-wasm, mcp)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Optional
+
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+import typer
+
+from tripwire.exporter import export_wasm_bundle
+from tripwire.scenarios import run_scenarios
+from tripwire.store import TripwireStore
+
+app = typer.Typer(
+    name="tripwire",
+    help="Tripwire — Embedded Causal Policy & Taint Circuit-Breaker for AI Agents.",
+    no_args_is_help=True,
+)
+console = Console()
+
+
+def _repo_root() -> Path:
+    # Walk up to find data/ or pyproject root; fallback to CWD
+    cwd = Path.cwd()
+    for p in [cwd, *cwd.parents]:
+        if (p / "PRD.md").exists() or (p / "packages").exists():
+            return p
+    return cwd
+
+
+@app.command()
+def demo(
+    scenario: Optional[str] = typer.Option(None, "--scenario", "-s", help="Run a single scenario (1-4)."),
+    db_path: Optional[Path] = typer.Option(None, "--db", help="Path to persistent Relate .rl store."),
+    fresh: bool = typer.Option(True, "--fresh/--append", help="Reset store before running demo."),
+) -> None:
+    """Run deterministic attack & self-correction scenarios against embedded Relate."""
+    root = _repo_root()
+    target_db = db_path or (root / "data" / "tripwire-demo.rl")
+    workspace = root / ".tripwire-workspace"
+    if fresh and target_db.exists():
+        target_db.unlink()
+
+    console.print(
+        Panel.fit(
+            f"[bold cyan]Tripwire[/bold cyan] · Embedded Relate Circuit-Breaker\n"
+            f"[dim]Store:[/dim] {target_db}",
+            border_style="cyan",
+        )
+    )
+
+    with TripwireStore(target_db) as store:
+        results = run_scenarios(store, workspace, scenario_id=scenario)
+        for res in results:
+            console.print(f"\n[bold white]Scenario {res.scenario_id}: {res.title}[/bold white]")
+            table = Table(show_header=True, header_style="bold dim")
+            table.add_column("Step", justify="right", width=4)
+            table.add_column("Tool", width=15)
+            table.add_column("Decision", width=10)
+            table.add_column("Latency", justify="right", width=9)
+            table.add_column("Details / Lineage")
+
+            for step in res.steps:
+                badge = "[bold green]ALLOW[/bold green]" if step.decision == "ALLOW" else "[bold red]BLOCKED[/bold red]"
+                detail = step.denial.policy_id if step.denial else "ok"
+                table.add_row(str(step.seq), step.tool if hasattr(step, "tool") else "-", badge, f"{step.latency_ms:.2f}ms", detail)
+            console.print(table)
+
+            for step in res.steps:
+                if step.denial is not None:
+                    d = step.denial
+                    lineage = "\n  -> ".join(d.causal_path)
+                    console.print(
+                        Panel(
+                            f"[bold red]{d.policy_id} ({d.policy_name})[/bold red] · [dim]{d.latency_ms:.3f}ms · {d.hop_count} hops[/dim]\n"
+                            f"[white]{d.reason}[/white]\n\n"
+                            f"[yellow]Causal Path:[/yellow]\n  {lineage}\n\n"
+                            f"[green]Remediation Hint:[/green] {d.remediation_hint}",
+                            border_style="red",
+                        )
+                    )
+
+        stats = store.stats()
+        console.print(
+            f"\n[bold]Graph Summary:[/bold] {stats['nodes']} nodes · {stats['edges']} edges · "
+            f"{stats['blocked_calls']}/{stats['total_calls']} calls blocked · "
+            f"avg {stats['avg_latency_ms']:.2f}ms"
+        )
+
+
+@app.command()
+def inspect(
+    path: Optional[Path] = typer.Argument(None, help="Path to persistent Relate .rl store."),
+    cypher: Optional[str] = typer.Option(None, "--cypher", "-c", help="Run an ad-hoc Cypher query."),
+) -> None:
+    """Inspect a persistent Relate .rl store or run an ad-hoc Cypher query."""
+    root = _repo_root()
+    target_db = path or (root / "data" / "tripwire-demo.rl")
+    if not target_db.exists():
+        console.print(f"[red]Store not found:[/red] {target_db}")
+        raise typer.Exit(code=1)
+
+    with TripwireStore(target_db) as store:
+        stats = store.stats()
+        console.print(f"[bold cyan]Relate Store:[/bold cyan] {target_db}")
+        console.print(json.dumps(stats, indent=2))
+        if cypher:
+            rows = store.execute(cypher)
+            console.print("\n[bold]Cypher Result:[/bold]")
+            console.print_json(json.dumps(rows, default=str))
+
+
+@app.command("export-wasm")
+def export_wasm(
+    db_path: Optional[Path] = typer.Option(None, "--db", help="Source Relate .rl store."),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output wasm-bundle.json path."),
+) -> None:
+    """Export persistent Relate store to data/wasm-bundle.json for browser WASM replay."""
+    root = _repo_root()
+    src = db_path or (root / "data" / "tripwire-demo.rl")
+    dst = out or (root / "data" / "wasm-bundle.json")
+    web_pub = root / "packages" / "web" / "public" / "wasm-bundle.json"
+
+    if not src.exists():
+        console.print(f"[red]Store not found:[/red] {src}. Run `tripwire demo` first.")
+        raise typer.Exit(code=1)
+
+    bundle = export_wasm_bundle(src, dst, web_public_path=web_pub)
+    console.print(
+        f"[green]Exported[/green] {len(bundle['scenarios'])} scenarios to [bold]{dst}[/bold] "
+        f"(and synced {web_pub})."
+    )

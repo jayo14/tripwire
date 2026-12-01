@@ -267,6 +267,7 @@ class TripwireInterceptor:
                 decision="BLOCKED",
                 call_id=call_id,
                 seq=seq,
+                tool=intent.tool,
                 latency_ms=latency_ms,
                 denial=denial,
             )
@@ -301,6 +302,7 @@ class TripwireInterceptor:
             decision="ALLOW",
             call_id=call_id,
             seq=seq,
+            tool=intent.tool,
             latency_ms=latency_ms,
             output=output,
         )

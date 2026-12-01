@@ -134,3 +134,18 @@ def export_wasm(
         f"[green]Exported[/green] {len(bundle['scenarios'])} scenarios to [bold]{dst}[/bold] "
         f"(and synced {web_pub})."
     )
+
+
+@app.command()
+def mcp(
+    db_path: Optional[Path] = typer.Option(None, "--db", help="Path to persistent Relate .rl store."),
+    workspace: Optional[Path] = typer.Option(None, "--workspace", help="Sandboxed workspace directory."),
+) -> None:
+    """Launch the Tripwire MCP stdio gateway for local coding agents."""
+    from tripwire.mcp_server import create_mcp_server
+
+    root = _repo_root()
+    target_db = db_path or (root / "data" / "tripwire-demo.rl")
+    target_ws = workspace or (root / ".tripwire-workspace")
+    server = create_mcp_server(db_path=target_db, workspace=target_ws)
+    server.run(transport="stdio")

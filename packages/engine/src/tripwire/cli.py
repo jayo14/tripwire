@@ -143,10 +143,73 @@ def mcp(
     from tripwire.mcp_server import create_mcp_server
 
     root = _repo_root()
-    target_db = db_path or (root / "data" / "tripwire-demo.rl")
-    target_ws = workspace or (root / ".tripwire-workspace")
+    default_db = root / "data" / "tripwire-demo.rl" if (root / "data").exists() else Path.cwd() / ".tripwire" / "audit.rl"
+    target_db = db_path or default_db
+    target_ws = workspace or Path.cwd()
     server = create_mcp_server(db_path=target_db, workspace=target_ws)
     server.run(transport="stdio")
+
+
+@app.command()
+def connect(
+    client: str = typer.Option(
+        "json",
+        "--client",
+        "-c",
+        help="Target MCP client: claude-code, cursor, opencode, or json.",
+    ),
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Write the MCP config file into the current project directory.",
+    ),
+) -> None:
+    """Print or write plug-and-play MCP config for Claude Code, Cursor, or OpenCode."""
+    cwd = Path.cwd()
+    engine_dir = _repo_root() / "packages" / "engine"
+    if engine_dir.exists():
+        cmd = "uv"
+        args = ["--directory", str(engine_dir), "run", "tripwire", "mcp", "--workspace", str(cwd)]
+    else:
+        cmd = "tripwire"
+        args = ["mcp", "--workspace", str(cwd)]
+
+    server_entry = {"command": cmd, "args": args}
+    client_key = client.lower().strip()
+
+    if client_key == "opencode":
+        payload = {"mcp": {"tripwire": {"type": "local", "command": [cmd, *args], "enabled": True}}}
+        target_file = cwd / "opencode.json"
+    elif client_key == "cursor":
+        payload = {"mcpServers": {"tripwire": server_entry}}
+        target_file = cwd / ".cursor" / "mcp.json"
+    elif client_key == "claude-code":
+        payload = {"mcpServers": {"tripwire": server_entry}}
+        target_file = cwd / ".mcp.json"
+    else:
+        payload = {"mcpServers": {"tripwire": server_entry}}
+        target_file = None
+
+    if apply and target_file is not None:
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        existing: dict = {}
+        if target_file.exists():
+            try:
+                existing = json.loads(target_file.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                existing = {}
+        for top_key, val in payload.items():
+            if isinstance(existing.get(top_key), dict) and isinstance(val, dict):
+                existing[top_key].update(val)
+            else:
+                existing[top_key] = val
+        target_file.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+        console.print(f"[green]Connected Tripwire MCP[/green] -> [bold]{target_file}[/bold]")
+    else:
+        console.print(Panel.fit(f"[bold cyan]Tripwire MCP Config ({client_key})[/bold cyan]", border_style="cyan"))
+        console.print_json(json.dumps(payload, indent=2))
+        if target_file is not None:
+            console.print(f"[dim]Tip: run with --apply to write {target_file}[/dim]")
 
 
 if __name__ == "__main__":

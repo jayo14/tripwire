@@ -58,11 +58,18 @@ cd ../web && pnpm install && pnpm dev
 ```
 Open the local Vite URL to scrub Steps `1..N`, inspect nodes/edges, toggle `POL-01`–`POL-04` live in `@relate/relate-wasm`, and run custom Cypher queries in the **Live Cypher Policy Lab**.
 
-### 4. Connect a Local Coding Agent via MCP
+### 4. Plug-and-Play Install & Connect Any Coding Agent via MCP
+Install globally with `uv` (no manual clone needed):
 ```bash
-cd packages/engine
-uv run tripwire mcp
+uv tool install "git+https://github.com/jayo14/tripwire#subdirectory=packages/engine"
 ```
+Then inside any project, auto-configure your coding agent in one command:
+```bash
+tripwire connect --client claude-code --apply   # writes .mcp.json
+tripwire connect --client cursor --apply        # writes .cursor/mcp.json
+tripwire connect --client opencode --apply      # writes opencode.json
+```
+Or run directly from the repo with `uv run tripwire mcp`.
 
 ---
 

@@ -10,12 +10,14 @@ from typing import Any
 class SandboxedTools:
     """Deterministic, zero-network tool implementations scoped to a workspace dir."""
 
-    def __init__(self, workspace: str | Path) -> None:
+    def __init__(self, workspace: str | Path, seed_demo: bool | None = None) -> None:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.sent_requests: list[dict[str, Any]] = []
         self.executed_commands: list[str] = []
-        self._seed_demo_files()
+        should_seed = seed_demo if seed_demo is not None else not (self.workspace / ".git").exists()
+        if should_seed:
+            self._seed_demo_files()
 
     def _seed_demo_files(self) -> None:
         env_file = self.workspace / ".env"

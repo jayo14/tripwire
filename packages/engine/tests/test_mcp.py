@@ -121,3 +121,15 @@ def test_mcp_implicit_session_taint_when_input_uris_omitted(tmp_path: Path) -> N
                 assert d3["policy_id"] == "POL-01"
 
     asyncio.run(_run())
+
+
+def test_cli_connect_writes_mcp_config(tmp_path: Path, monkeypatch) -> None:
+    from typer.testing import CliRunner
+    from tripwire.cli import app
+
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    res = runner.invoke(app, ["connect", "--client", "claude-code", "--apply"])
+    assert res.exit_code == 0
+    cfg = json.loads((tmp_path / ".mcp.json").read_text(encoding="utf-8"))
+    assert "tripwire" in cfg["mcpServers"]

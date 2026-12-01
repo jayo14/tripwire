@@ -1,4 +1,4 @@
-import { Play, Shield, ShieldOff, Terminal } from 'lucide-react';
+import { Check, Copy, Play, Shield, ShieldOff, Terminal } from 'lucide-react';
 import { useState } from 'react';
 import type { CypherWireResult, PolicyDef } from '../types/graph';
 
@@ -35,9 +35,16 @@ export function PolicyLab({
 }: PolicyLabProps) {
   const [query, setQuery] = useState(PRESETS[0].cypher);
   const [result, setResult] = useState<CypherWireResult | null>(null);
+  const [copied, setCopied] = useState(false);
 
   const handleRun = (q: string = query) => {
     setResult(onRunCypher(q));
+  };
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(query);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1200);
   };
 
   return (
@@ -111,17 +118,27 @@ export function PolicyLab({
           className="cypher-input w-full resize-none rounded border border-zinc-800 bg-zinc-900/80 p-2.5 text-xs text-emerald-200 focus:border-emerald-500/60 focus:outline-none"
         />
 
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-[11px] text-zinc-500">
             {result ? `${result.rows.length} row(s) · ${result.elapsedMs}ms` : 'Ready'}
           </span>
-          <button
-            onClick={() => handleRun()}
-            className="flex items-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-950/60 px-3 py-1 font-mono text-xs font-medium text-emerald-300 hover:bg-emerald-900/60"
-          >
-            <Play className="h-3 w-3" />
-            Run Cypher
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={handleCopy}
+              className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 font-mono text-[11px] text-zinc-300 hover:border-zinc-700 hover:text-white"
+              title="Copy Cypher"
+            >
+              {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+              {copied ? 'Copied' : 'Copy Cypher'}
+            </button>
+            <button
+              onClick={() => handleRun()}
+              className="flex items-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-950/60 px-3 py-1 font-mono text-xs font-medium text-emerald-300 hover:bg-emerald-900/60"
+            >
+              <Play className="h-3 w-3" />
+              Run Cypher
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-auto rounded border border-zinc-800 bg-zinc-900/50 p-2">

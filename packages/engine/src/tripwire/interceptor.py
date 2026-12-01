@@ -280,7 +280,21 @@ class TripwireInterceptor:
         output = fn()
 
         if intent.action_type == "write" and target_id is not None:
-            for inp_uri in intent.input_uris:
+            effective_inputs = list(intent.input_uris)
+            if not effective_inputs:
+                # FR-1.2: Automatically inherit secret/untrusted reads by this agent in the session
+                tainted_rows = self.store.execute(
+                    """
+                    MATCH (s:Session {id: $sid})-[:CONTAINS]->(prev:ToolCall {decision: 'ALLOW'})<-[:EXECUTED]-(a:Agent {id: $aid})
+                    MATCH (prev)-[:READS]->(r:Resource)
+                    WHERE r.sensitivity IN ['secret', 'untrusted']
+                    RETURN DISTINCT r.uri AS uri
+                    """,
+                    {"sid": intent.session_id, "aid": intent.agent_id},
+                )
+                effective_inputs = [row["uri"] for row in tainted_rows]
+
+            for inp_uri in effective_inputs:
                 inp_id = _resource_id(inp_uri)
                 self.store.execute(
                     """

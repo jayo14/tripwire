@@ -68,6 +68,7 @@ Then inside any project, auto-configure your coding agent in one command:
 tripwire connect --client claude-code --apply   # writes .mcp.json
 tripwire connect --client cursor --apply        # writes .cursor/mcp.json
 tripwire connect --client opencode --apply      # writes opencode.json
+tripwire connect --client kilocode --apply      # writes .kilocode/mcp.json
 ```
 Or run directly from the repo with `uv run tripwire mcp`.
 

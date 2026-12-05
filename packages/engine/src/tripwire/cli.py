@@ -156,7 +156,7 @@ def connect(
         "json",
         "--client",
         "-c",
-        help="Target MCP client: claude-code, cursor, opencode, or json.",
+        help="Target MCP client: claude-code, cursor, opencode, kilocode, or json.",
     ),
     apply: bool = typer.Option(
         False,
@@ -164,7 +164,7 @@ def connect(
         help="Write the MCP config file into the current project directory.",
     ),
 ) -> None:
-    """Print or write plug-and-play MCP config for Claude Code, Cursor, or OpenCode."""
+    """Print or write plug-and-play MCP config for Claude Code, Cursor, OpenCode, or KiloCode."""
     cwd = Path.cwd()
     engine_dir = _repo_root() / "packages" / "engine"
     if engine_dir.exists():
@@ -180,6 +180,9 @@ def connect(
     if client_key == "opencode":
         payload = {"mcp": {"tripwire": {"type": "local", "command": [cmd, *args], "enabled": True}}}
         target_file = cwd / "opencode.json"
+    elif client_key == "kilocode":
+        payload = {"mcpServers": {"tripwire": server_entry}}
+        target_file = cwd / ".kilocode" / "mcp.json"
     elif client_key == "cursor":
         payload = {"mcpServers": {"tripwire": server_entry}}
         target_file = cwd / ".cursor" / "mcp.json"

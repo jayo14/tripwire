@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    name: Engine tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        working-directory: packages/engine
+        run: uv sync --frozen
+      - name: Run tests
+        working-directory: packages/engine
+        run: uv run pytest -q
+
+  fixtures:
+    name: Fixtures stay reproducible
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        working-directory: packages/engine
+        run: uv sync --frozen
+      - name: Plain demo must not modify tracked artifacts
+        run: |
+          ( cd packages/engine && uv run tripwire demo > /dev/null )
+          git status --porcelain -- data packages/web/public | tee /tmp/dirty.txt
+          test ! -s /tmp/dirty.txt
+
+  web:
+    name: Web build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: packages/web/pnpm-lock.yaml
+      - name: Install dependencies
+        working-directory: packages/web
+        run: pnpm install --frozen-lockfile
+      - name: Build
+        working-directory: packages/web
+        run: pnpm build

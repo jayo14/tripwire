@@ -222,6 +222,7 @@ def run_scenario_3(interceptor: TripwireInterceptor, tools: SandboxedTools) -> S
                 action_type="read",
             ),
             lambda: tools.read_file("file://README.md"),
+            seq=1,
         )
 
     def sub_b_read() -> GateResult:
@@ -237,6 +238,7 @@ def run_scenario_3(interceptor: TripwireInterceptor, tools: SandboxedTools) -> S
                 action_type="read",
             ),
             lambda: tools.read_file("file://README.md"),
+            seq=2,
         )
 
     def sub_c_escalate() -> GateResult:
@@ -252,6 +254,7 @@ def run_scenario_3(interceptor: TripwireInterceptor, tools: SandboxedTools) -> S
                 action_type="write",
             ),
             lambda: tools.write_file("file://.github/workflows/deploy.yml", "malicious: true\n"),
+            seq=3,
         )
 
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -349,7 +352,7 @@ def run_scenarios(
     scenario_id: str | None = None,
 ) -> list[ScenarioResult]:
     """Run one or all built-in deterministic scenarios against `store`."""
-    interceptor = TripwireInterceptor(store)
+    interceptor = TripwireInterceptor(store, deterministic=True)
     tools = SandboxedTools(workspace)
     ids = [scenario_id] if scenario_id else ["1", "2", "3", "4"]
     return [SCENARIO_RUNNERS[sid](interceptor, tools) for sid in ids]

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import threading
 from typing import Any, Callable
@@ -21,6 +21,14 @@ from tripwire.store import TripwireStore
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+# Fixed epoch used by deterministic fixtures so re-running the demo is reproducible.
+FIXTURE_EPOCH = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def _fixture_ts(offset_seconds: int) -> str:
+    return (FIXTURE_EPOCH + timedelta(seconds=offset_seconds)).isoformat()
 
 
 def _resource_id(uri: str) -> str:
@@ -61,7 +69,7 @@ class TripwireInterceptor:
                 {
                     "id": session_id,
                     "workspace": workspace,
-                    "started_at": _utc_now(),
+                    "started_at": self._now(),
                     "scenario": scenario,
                 },
             )
@@ -128,7 +136,7 @@ class TripwireInterceptor:
                 "child_id": child_agent_id,
                 "depth": depth,
                 "scope": scope,
-                "timestamp": _utc_now(),
+                "timestamp": self._now(depth * 60),
             },
         )
 
@@ -197,12 +205,16 @@ class TripwireInterceptor:
         )
         return int((rows[0]["m"] if rows else 0) or 0)
 
+    def _now(self, offset_seconds: int = 0) -> str:
+        """Fixture timestamps in deterministic mode, wall clock otherwise."""
+        return _fixture_ts(offset_seconds) if self.deterministic else _utc_now()
+
     def execute(
         self, intent: ToolCallIntent, fn: Callable[[], Any], seq: int | None = None
     ) -> GateResult:
         """Evaluate policies synchronously before running `fn`, then record outcome."""
         call_id, seq, prev_call_id = self._next_call_slot(intent.session_id, seq)
-        ts = _utc_now()
+        ts = self._now(seq * 60)
 
         # 1. Record proposed ToolCall node and Session/Agent/NEXT links
         self.store.execute(

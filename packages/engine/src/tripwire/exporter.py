@@ -2,13 +2,31 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 from typing import Any
 
+from tripwire.interceptor import FIXTURE_EPOCH
 from tripwire.policies import DEFAULT_POLICIES
 from tripwire.store import TripwireStore
+
+# Absolute home paths must never reach a published artifact.
+_ABS_USER_PATH = re.compile(r"/(?:home|Users)/[^/\"\s]+/")
+
+
+def _scrub(value: Any, roots: list[tuple[str, str]]) -> Any:
+    """Recursively replace host-specific absolute paths with portable placeholders."""
+    if isinstance(value, str):
+        for root, replacement in roots:
+            if root and root in value:
+                value = value.replace(root, replacement)
+        return _ABS_USER_PATH.sub("/<local>/", value)
+    if isinstance(value, list):
+        return [_scrub(v, roots) for v in value]
+    if isinstance(value, dict):
+        return {k: _scrub(v, roots) for k, v in value.items()}
+    return value
 
 
 def _extract_scenario_bundle(store: TripwireStore, session_row: dict[str, Any]) -> dict[str, Any]:
@@ -171,20 +189,25 @@ def export_wasm_bundle(
     web_public_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Export a persistent Relate store into a deterministic WASM JSON bundle."""
+    store_path = Path(store_path)
     with TripwireStore(store_path) as store:
         sessions = store.execute("MATCH (s:Session) RETURN s ORDER BY s.id ASC")
         scenarios = [_extract_scenario_bundle(store, row["s"]) for row in sessions]
         stats = store.stats()
+        latest = store.execute("MATCH (t:ToolCall) RETURN max(t.timestamp) AS m")[0]["m"]
 
+    roots = [(str(store_path.resolve().parent), "."), (str(Path.cwd()), ".")]
     bundle = {
         "metadata": {
-            "generated_at": datetime.now(timezone.utc).isoformat(),
-            "source_store": str(store_path),
+            # Derived from the store so re-exports are byte-identical.
+            "generated_at": latest or FIXTURE_EPOCH.isoformat(),
+            "source_store": store_path.name,
             "stats": stats,
         },
         "policies": [p.model_dump() for p in DEFAULT_POLICIES],
         "scenarios": scenarios,
     }
+    bundle = _scrub(bundle, roots)
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)

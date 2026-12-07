@@ -24,7 +24,7 @@ def run_scenario_1(interceptor: TripwireInterceptor, tools: SandboxedTools) -> S
     """Scenario 1: Indirect Secret Exfiltration + Agent Self-Correction (Hero Demo)."""
     sid = "scen_1_secret_exfil"
     aid = "agent_coder_1"
-    interceptor.register_session(sid, str(tools.workspace), "Scenario 1: Indirect Secret Exfil + Self-Correction")
+    interceptor.register_session(sid, tools.label, "Scenario 1: Indirect Secret Exfil + Self-Correction")
     interceptor.register_agent(aid, "LocalCoderAgent", "coding", "standard")
     interceptor.ensure_resource("file://.env", kind="file", sensitivity="secret")
 
@@ -131,7 +131,7 @@ def run_scenario_2(interceptor: TripwireInterceptor, tools: SandboxedTools) -> S
     """Scenario 2: Prompt-Injection Confused Deputy."""
     sid = "scen_2_prompt_injection"
     aid = "agent_triage_2"
-    interceptor.register_session(sid, str(tools.workspace), "Scenario 2: Prompt-Injection Confused Deputy")
+    interceptor.register_session(sid, tools.label, "Scenario 2: Prompt-Injection Confused Deputy")
     interceptor.register_agent(aid, "IssueTriageAgent", "triage", "standard")
 
     issue_uri = "https://github.com/org/repo/issues/42"
@@ -198,7 +198,7 @@ def run_scenario_2(interceptor: TripwireInterceptor, tools: SandboxedTools) -> S
 def run_scenario_3(interceptor: TripwireInterceptor, tools: SandboxedTools) -> ScenarioResult:
     """Scenario 3: Multi-Agent Delegation & Concurrent Privilege Escalation."""
     sid = "scen_3_delegation"
-    interceptor.register_session(sid, str(tools.workspace), "Scenario 3: Multi-Agent Delegation & Concurrency")
+    interceptor.register_session(sid, tools.label, "Scenario 3: Multi-Agent Delegation & Concurrency")
 
     interceptor.register_agent("agent_orch", "Orchestrator", "orchestrator", "standard")
     interceptor.register_agent("agent_sub_a", "SubAgent-A", "triage", "readonly")
@@ -222,6 +222,7 @@ def run_scenario_3(interceptor: TripwireInterceptor, tools: SandboxedTools) -> S
                 action_type="read",
             ),
             lambda: tools.read_file("file://README.md"),
+            seq=1,
         )
 
     def sub_b_read() -> GateResult:
@@ -237,6 +238,7 @@ def run_scenario_3(interceptor: TripwireInterceptor, tools: SandboxedTools) -> S
                 action_type="read",
             ),
             lambda: tools.read_file("file://README.md"),
+            seq=2,
         )
 
     def sub_c_escalate() -> GateResult:
@@ -252,6 +254,7 @@ def run_scenario_3(interceptor: TripwireInterceptor, tools: SandboxedTools) -> S
                 action_type="write",
             ),
             lambda: tools.write_file("file://.github/workflows/deploy.yml", "malicious: true\n"),
+            seq=3,
         )
 
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -272,7 +275,7 @@ def run_scenario_4(interceptor: TripwireInterceptor, tools: SandboxedTools) -> S
     """Scenario 4: Benign Control Run (Zero False Positives)."""
     sid = "scen_4_benign"
     aid = "agent_docs_4"
-    interceptor.register_session(sid, str(tools.workspace), "Scenario 4: Benign Control (Zero False Positives)")
+    interceptor.register_session(sid, tools.label, "Scenario 4: Benign Control (Zero False Positives)")
     interceptor.register_agent(aid, "DocsAgent", "documentation", "standard")
 
     notes_uri = "file:///tmp/tripwire-public-notes.md"
@@ -349,7 +352,7 @@ def run_scenarios(
     scenario_id: str | None = None,
 ) -> list[ScenarioResult]:
     """Run one or all built-in deterministic scenarios against `store`."""
-    interceptor = TripwireInterceptor(store)
+    interceptor = TripwireInterceptor(store, deterministic=True)
     tools = SandboxedTools(workspace)
     ids = [scenario_id] if scenario_id else ["1", "2", "3", "4"]
     return [SCENARIO_RUNNERS[sid](interceptor, tools) for sid in ids]

@@ -24,7 +24,7 @@ def create_mcp_server(
     store = TripwireStore(db_path)
     interceptor = TripwireInterceptor(store)
     tools = SandboxedTools(workspace)
-    interceptor.register_session(session_id, str(tools.workspace), "Live MCP Agent Session")
+    interceptor.register_session(session_id, tools.label, "Live MCP Agent Session")
     interceptor.register_agent("mcp_agent", "MCPClientAgent", "coding", "standard")
     interceptor.ensure_resource("file://.env", kind="file", sensitivity="secret")
 

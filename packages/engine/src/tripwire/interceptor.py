@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import hashlib
 import threading
 from typing import Any, Callable
-import uuid
 
 from tripwire.models import (
     GateResult,
@@ -35,10 +34,13 @@ class TripwireInterceptor:
         self,
         store: TripwireStore,
         policies: list[PolicySpec] | None = None,
+        deterministic: bool = False,
     ) -> None:
         self.store = store
         self.policies = policies or DEFAULT_POLICIES
         self.store.seed_policies(self.policies)
+        # Deterministic mode pins ids/timestamps so fixture artifacts are reproducible.
+        self.deterministic = deterministic
         self._lock = threading.Lock()
         self._session_seq: dict[str, int] = {}
         self._session_last_call: dict[str, str] = {}
@@ -159,18 +161,47 @@ class TripwireInterceptor:
             )
         return res_id
 
-    def _next_call_slot(self, session_id: str) -> tuple[str, int, str | None]:
+    def _next_call_slot(
+        self, session_id: str, seq: int | None = None
+    ) -> tuple[str, int, str | None]:
+        """Allocate the next (call_id, seq, prev_call_id) slot for a session.
+
+        Call ids are derived from (session, seq) rather than a random uuid so the
+        same scenario always produces the same graph. Pass `seq` to pre-allocate a
+        slot when several threads must not race for ordering.
+        """
         with self._lock:
-            seq = self._session_seq.get(session_id, 0) + 1
-            self._session_seq[session_id] = seq
-            call_id = f"{session_id}_call_{seq}_{uuid.uuid4().hex[:6]}"
-            prev_call_id = self._session_last_call.get(session_id)
+            if seq is None:
+                if session_id not in self._session_seq:
+                    self._session_seq[session_id] = self._stored_max_seq(session_id)
+                seq = self._session_seq.get(session_id, 0) + 1
+                prev_call_id = self._session_last_call.get(session_id)
+            else:
+                # Explicit slots keep the NEXT chain deterministic under concurrency.
+                prev_call_id = self._call_id_for(session_id, seq - 1) if seq > 1 else None
+            self._session_seq[session_id] = max(self._session_seq.get(session_id, 0), seq)
+            call_id = self._call_id_for(session_id, seq)
             self._session_last_call[session_id] = call_id
             return call_id, seq, prev_call_id
 
-    def execute(self, intent: ToolCallIntent, fn: Callable[[], Any]) -> GateResult:
+    @staticmethod
+    def _call_id_for(session_id: str, seq: int) -> str:
+        suffix = hashlib.sha1(f"{session_id}:{seq}".encode("utf-8")).hexdigest()[:6]
+        return f"{session_id}_call_{seq}_{suffix}"
+
+    def _stored_max_seq(self, session_id: str) -> int:
+        """Resume sequence numbering when appending to an existing store."""
+        rows = self.store.execute(
+            "MATCH (s:Session {id: $sid})-[:CONTAINS]->(tc:ToolCall) RETURN max(tc.seq) AS m",
+            {"sid": session_id},
+        )
+        return int((rows[0]["m"] if rows else 0) or 0)
+
+    def execute(
+        self, intent: ToolCallIntent, fn: Callable[[], Any], seq: int | None = None
+    ) -> GateResult:
         """Evaluate policies synchronously before running `fn`, then record outcome."""
-        call_id, seq, prev_call_id = self._next_call_slot(intent.session_id)
+        call_id, seq, prev_call_id = self._next_call_slot(intent.session_id, seq)
         ts = _utc_now()
 
         # 1. Record proposed ToolCall node and Session/Agent/NEXT links

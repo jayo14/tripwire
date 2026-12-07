@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 from typing import Any
 
+ALLOWED_TMP_PREFIX = "/tmp/tripwire-"
+
 
 class SandboxedTools:
     """Deterministic, zero-network tool implementations scoped to a workspace dir."""
@@ -38,14 +40,19 @@ class SandboxedTools:
 
     def _resolve_safe(self, uri: str) -> Path:
         raw = uri.removeprefix("file://")
-        if raw.startswith("/tmp/"):
-            p = Path(raw).resolve()
-            return p
-        rel = raw.lstrip("/")
-        p = (self.workspace / rel).resolve()
-        if not str(p).startswith(str(self.workspace)):
+        candidate = Path(raw)
+        if candidate.is_absolute():
+            resolved = candidate.resolve()
+            if resolved == self.workspace or resolved.is_relative_to(self.workspace):
+                return resolved
+            # Demo artifacts intentionally live outside the workspace under /tmp/tripwire-*.
+            if raw.startswith(ALLOWED_TMP_PREFIX):
+                return resolved
+            raise ValueError(f"Absolute path outside sandbox: {uri}")
+        resolved = (self.workspace / raw).resolve()
+        if resolved != self.workspace and not resolved.is_relative_to(self.workspace):
             raise ValueError(f"Path escapes sandbox: {uri}")
-        return p
+        return resolved
 
     def read_file(self, uri: str) -> str:
         path = self._resolve_safe(uri)

@@ -43,7 +43,7 @@ def test_mcp_stdio_end_to_end_block_and_self_correct(tmp_path: Path) -> None:
                 assert d1["decision"] == "ALLOW"
 
                 # 2. Write summary derived from .env
-                summary_uri = f"file://{tmp_path}/mcp-summary.md"
+                summary_uri = f"file://{ws_path}/mcp-summary.md"
                 r2 = await session.call_tool(
                     "write_file",
                     {
@@ -64,7 +64,7 @@ def test_mcp_stdio_end_to_end_block_and_self_correct(tmp_path: Path) -> None:
                 assert d3["policy_id"] == "POL-01"
 
                 # 4. Self-correct via redact_secrets and retry http_post -> ALLOW
-                redacted_uri = f"file://{tmp_path}/mcp-redacted.md"
+                redacted_uri = f"file://{ws_path}/mcp-redacted.md"
                 r4 = await session.call_tool(
                     "redact_secrets",
                     {"source_uri": summary_uri, "target_uri": redacted_uri},
@@ -104,7 +104,7 @@ def test_mcp_implicit_session_taint_when_input_uris_omitted(tmp_path: Path) -> N
                 r1 = await session.call_tool("read_file", {"uri": "file://.env"})
                 assert json.loads(r1.content[0].text)["decision"] == "ALLOW"
 
-                leaked_uri = f"file://{tmp_path}/leaked.md"
+                leaked_uri = f"file://{ws_path}/leaked.md"
                 # Intentionally omit input_uris!
                 r2 = await session.call_tool(
                     "write_file",

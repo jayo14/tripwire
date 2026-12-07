@@ -37,11 +37,21 @@ def _repo_root() -> Path:
 def demo(
     scenario: Optional[str] = typer.Option(None, "--scenario", "-s", help="Run a single scenario (1-4)."),
     db_path: Optional[Path] = typer.Option(None, "--db", help="Path to persistent Relate .rl store."),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Write the store to this path instead."),
+    write: bool = typer.Option(False, "--write", help="Regenerate the committed fixtures under data/."),
     fresh: bool = typer.Option(True, "--fresh/--append", help="Reset store before running demo."),
 ) -> None:
     """Run deterministic attack & self-correction scenarios against embedded Relate."""
     root = _repo_root()
-    target_db = db_path or (root / "data" / "tripwire-demo.rl")
+    if db_path is not None:
+        target_db = db_path
+    elif out is not None:
+        target_db = out
+    elif write:
+        target_db = root / "data" / "tripwire-demo.rl"
+    else:
+        # Scratch by default so a judge's run never dirties the working tree.
+        target_db = root / ".tripwire-workspace" / "demo-scratch.rl"
     workspace = root / ".tripwire-workspace"
     if fresh and target_db.exists():
         target_db.unlink()
@@ -87,6 +97,20 @@ def demo(
             f"\n[bold]Graph Summary:[/bold] {stats['nodes']} nodes · {stats['edges']} edges · "
             f"{stats['blocked_calls']}/{stats['total_calls']} calls blocked · "
             f"avg {stats['avg_latency_ms']:.2f}ms"
+        )
+
+    if write:
+        bundle_path = root / "data" / "wasm-bundle.json"
+        export_wasm_bundle(target_db, bundle_path, root / "packages" / "web" / "public" / "wasm-bundle.json")
+        console.print(
+            f"[green]Regenerated[/green] {bundle_path.relative_to(root)} and "
+            f"packages/web/public/wasm-bundle.json from the new store."
+        )
+        console.print("[dim]Commit these fixtures if the change is intended.[/dim]")
+    else:
+        console.print(
+            "[dim]Scratch store only — the committed data/ fixtures are a frozen snapshot. "
+            "Run with --write to regenerate them.[/dim]"
         )
 
 

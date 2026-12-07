@@ -10,8 +10,10 @@ from typing import Any
 class SandboxedTools:
     """Deterministic, zero-network tool implementations scoped to a workspace dir."""
 
-    def __init__(self, workspace: str | Path, seed_demo: bool | None = None) -> None:
+    def __init__(self, workspace: str | Path, seed_demo: bool | None = None, label: str | None = None) -> None:
         self.workspace = Path(workspace).resolve()
+        # Portable display label: the graph must never store an absolute host path.
+        self.label = label or self.workspace.name
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.sent_requests: list[dict[str, Any]] = []
         self.executed_commands: list[str] = []

@@ -43,6 +43,8 @@ def demo(
 ) -> None:
     """Run deterministic attack & self-correction scenarios against embedded Relate."""
     root = _repo_root()
+    if write and (db_path is not None or out is not None):
+        raise typer.BadParameter("--write regenerates the data/ fixtures; drop --db/--out.")
     if db_path is not None:
         target_db = db_path
     elif out is not None:

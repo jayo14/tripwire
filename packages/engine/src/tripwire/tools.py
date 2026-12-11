@@ -46,7 +46,9 @@ class SandboxedTools:
             if resolved == self.workspace or resolved.is_relative_to(self.workspace):
                 return resolved
             # Demo artifacts intentionally live outside the workspace under /tmp/tripwire-*.
-            if raw.startswith(ALLOWED_TMP_PREFIX):
+            # Judge the *resolved* path: a raw prefix check is bypassed by
+            # "/tmp/tripwire-x/../../etc/passwd".
+            if str(resolved).startswith(ALLOWED_TMP_PREFIX):
                 return resolved
             raise ValueError(f"Absolute path outside sandbox: {uri}")
         resolved = (self.workspace / raw).resolve()

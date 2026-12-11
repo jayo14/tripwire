@@ -18,3 +18,4 @@ packages/web/dist/
 # OS / Editors
 .DS_Store
 .env
+.tripwire/

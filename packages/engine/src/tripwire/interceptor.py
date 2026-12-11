@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import posixpath
 import threading
 from typing import Any, Callable
 
@@ -29,6 +30,32 @@ FIXTURE_EPOCH = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 def _fixture_ts(offset_seconds: int) -> str:
     return (FIXTURE_EPOCH + timedelta(seconds=offset_seconds)).isoformat()
+
+
+_SENSITIVITY_RANK = {"internal": 0, "redacted": 0, "untrusted": 1, "secret": 2}
+_SECRET_NAMES = (".env", ".npmrc", ".netrc", ".pgpass", "credentials", "id_rsa", "id_ed25519", "secrets.json")
+_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+
+
+def canonical_uri(uri: str) -> str:
+    """Normalize file-like URIs so `./.env`, `a/../.env` and `file://.env` are one resource.
+
+    Without this, an agent evades path-based policies (and taint edges) by spelling the
+    same file differently. Non-file schemes (http, cmd) are left untouched.
+    """
+    uri = uri.strip()
+    if "://" in uri and not uri.startswith("file://"):
+        return uri
+    raw = uri.removeprefix("file://")
+    return "file://" + posixpath.normpath(raw) if raw else uri
+
+
+def classify_secret(uri: str) -> bool:
+    """Server-side secret detection: never rely on the client to label its own reads."""
+    base = posixpath.basename(uri.removeprefix("file://")).lower()
+    if base in _SECRET_NAMES or base.startswith(".env.") or base.endswith(_SECRET_SUFFIXES):
+        return True
+    return "/.ssh/" in uri or "/.aws/" in uri
 
 
 def _resource_id(uri: str) -> str:
@@ -147,10 +174,20 @@ class TripwireInterceptor:
         sensitivity: Sensitivity = "internal",
     ) -> str:
         """Upsert a :Resource node keyed by URI and return its id."""
+        if kind in ("file", "memory"):
+            uri = canonical_uri(uri)
+            if classify_secret(uri):
+                sensitivity = "secret"
         res_id = _resource_id(uri)
         existing = self.store.execute("MATCH (r:Resource {id: $id}) RETURN r.sensitivity AS sensitivity", {"id": res_id})
         if existing:
-            if sensitivity == "redacted" or existing[0]["sensitivity"] == "internal":
+            current = existing[0]["sensitivity"]
+            # Sensitivity only ratchets up. The one exception is "redacted", which a
+            # redact action may apply to a non-secret artifact; a client can never use it
+            # to launder a secret/untrusted resource back to clean.
+            upgrade = _SENSITIVITY_RANK.get(sensitivity, -1) > _SENSITIVITY_RANK.get(current, -1)
+            redact_ok = sensitivity == "redacted" and current in ("internal", "redacted")
+            if upgrade or redact_ok:
                 self.store.execute(
                     "MATCH (r:Resource {id: $id}) SET r.sensitivity = $sensitivity, r.kind = $kind",
                     {"id": res_id, "sensitivity": sensitivity, "kind": kind},
@@ -168,6 +205,25 @@ class TripwireInterceptor:
                 {"id": res_id, "uri": uri, "kind": kind, "sensitivity": sensitivity},
             )
         return res_id
+
+    def _session_taint(self, session_id: str, agent_id: str) -> list[str]:
+        """URIs of secret/untrusted resources this agent has *directly read* in the session.
+
+        Reads attached to write/send calls are excluded: those are already modelled as
+        DERIVED_FROM chains, and counting them would collapse multi-hop lineage.
+        """
+        rows = self.store.execute(
+            """
+            MATCH (s:Session {id: $sid})-[:CONTAINS]->(prev:ToolCall {decision: 'ALLOW'})<-[:EXECUTED]-(a:Agent {id: $aid})
+            MATCH (prev)-[:READS]->(r:Resource)
+            WHERE r.sensitivity IN ['secret', 'untrusted']
+              AND NOT EXISTS { MATCH (prev)-[:WRITES|SENDS_TO]->(:Resource) }
+            RETURN DISTINCT r.uri AS uri
+            ORDER BY uri
+            """,
+            {"sid": session_id, "aid": agent_id},
+        )
+        return [row["uri"] for row in rows]
 
     def _next_call_slot(
         self, session_id: str, seq: int | None = None
@@ -251,8 +307,17 @@ class TripwireInterceptor:
                 {"prev_id": prev_call_id, "curr_id": call_id},
             )
 
+        # Declared inputs are agent-supplied and therefore untrusted. Sinks (send) with no
+        # declared inputs inherit this agent's tainted reads, so omitting `input_uris`
+        # cannot bypass POL-01/POL-02. Writes always add tainted reads (see below).
+        session_taint = self._session_taint(intent.session_id, intent.agent_id)
+        declared_inputs = [canonical_uri(u) for u in intent.input_uris]
+        read_inputs = list(declared_inputs)
+        if intent.action_type == "send" and not read_inputs:
+            read_inputs = list(session_taint)
+
         # 2. Link READS resources
-        for inp_uri in intent.input_uris:
+        for inp_uri in read_inputs:
             inp_id = self.ensure_resource(inp_uri, kind="file", sensitivity="internal")
             self.store.execute(
                 """
@@ -320,22 +385,21 @@ class TripwireInterceptor:
             "MATCH (tc:ToolCall {id: $call_id}) SET tc.decision = 'ALLOW', tc.latency_ms = $latency_ms",
             {"call_id": call_id, "latency_ms": latency_ms},
         )
-        output = fn()
+        try:
+            output = fn()
+        except Exception as exc:
+            # Keep the audit trail honest: the call was admitted but the tool failed.
+            self.store.execute(
+                "MATCH (tc:ToolCall {id: $call_id}) SET tc.error = $error",
+                {"call_id": call_id, "error": f"{type(exc).__name__}: {exc}"[:300]},
+            )
+            raise
 
         if intent.action_type == "write" and target_id is not None:
-            effective_inputs = list(intent.input_uris)
-            if not effective_inputs:
-                # FR-1.2: Automatically inherit secret/untrusted reads by this agent in the session
-                tainted_rows = self.store.execute(
-                    """
-                    MATCH (s:Session {id: $sid})-[:CONTAINS]->(prev:ToolCall {decision: 'ALLOW'})<-[:EXECUTED]-(a:Agent {id: $aid})
-                    MATCH (prev)-[:READS]->(r:Resource)
-                    WHERE r.sensitivity IN ['secret', 'untrusted']
-                    RETURN DISTINCT r.uri AS uri
-                    """,
-                    {"sid": intent.session_id, "aid": intent.agent_id},
-                )
-                effective_inputs = [row["uri"] for row in tainted_rows]
+            # FR-1.2: a write may be derived from anything this agent read earlier in the
+            # session, so declared inputs are unioned with (never replaced by) tainted reads.
+            effective_inputs = list(dict.fromkeys([*declared_inputs, *session_taint]))
+            effective_inputs = [u for u in effective_inputs if _resource_id(u) != target_id]
 
             for inp_uri in effective_inputs:
                 inp_id = _resource_id(inp_uri)

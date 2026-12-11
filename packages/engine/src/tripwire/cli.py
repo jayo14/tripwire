@@ -169,9 +169,9 @@ def mcp(
     from tripwire.mcp_server import create_mcp_server
 
     root = _repo_root()
-    default_db = root / "data" / "tripwire-demo.rl" if (root / "data").exists() else Path.cwd() / ".tripwire" / "audit.rl"
-    target_db = db_path or default_db
+    # Never default to the committed demo store: live agent traffic must not rewrite fixtures.
     target_ws = workspace or Path.cwd()
+    target_db = db_path or (Path(target_ws) / ".tripwire" / "audit.rl")
     server = create_mcp_server(db_path=target_db, workspace=target_ws)
     server.run(transport="stdio")
 

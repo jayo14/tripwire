@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import Future
 from pathlib import Path
 import queue
+import re
 import threading
 from typing import Any
 
@@ -19,6 +20,31 @@ _SCHEMA_INDEXES = [
     "CREATE INDEX FOR (r:Resource) ON (r.id)",
     "CREATE INDEX FOR (p:Policy) ON (p.id)",
 ]
+
+
+_WRITE_KEYWORDS = re.compile(
+    r"\b(CREATE|MERGE|SET|DELETE|DETACH|REMOVE|DROP|CALL|LOAD|FOREACH|INDEX|CONSTRAINT)\b",
+    re.IGNORECASE,
+)
+_STRING_LITERAL = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`")
+MAX_READONLY_ROWS = 200
+
+
+class ReadOnlyViolation(ValueError):
+    """Raised when an agent-supplied Cypher statement is not a pure read."""
+
+
+def assert_read_only(cypher: str) -> None:
+    """Reject anything that could mutate the audit graph (including disabling policies)."""
+    stripped = _STRING_LITERAL.sub("''", cypher)
+    if ";" in stripped:
+        raise ReadOnlyViolation("Multiple statements are not allowed; send a single MATCH ... RETURN query.")
+    hit = _WRITE_KEYWORDS.search(stripped)
+    if hit:
+        raise ReadOnlyViolation(
+            f"'{hit.group(1).upper()}' is not allowed: the audit graph is read-only for agents. "
+            "Use MATCH ... RETURN."
+        )
 
 
 def _normalize_value(val: Any) -> Any:
@@ -93,8 +119,9 @@ class TripwireStore:
                             {k: _normalize_value(v) for k, v in dict(row).items()}
                             for row in cursor_res
                         ]
-                        if not cypher.lstrip().upper().startswith("MATCH ") or "CREATE " in cypher.upper() or "SET " in cypher.upper():
-                            conn.commit()
+                        # Always commit: any heuristic on the statement text misses
+                        # MERGE/DELETE/REMOVE and silently drops writes.
+                        conn.commit()
                         fut.set_result(rows)
                 except Exception as exc:
                     try:
@@ -112,6 +139,12 @@ class TripwireStore:
         fut: Future[list[dict[str, Any]]] = Future()
         self._queue.put((cypher, params or {}, fut))
         return fut.result()
+
+    def execute_readonly(self, cypher: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Run agent-supplied Cypher after rejecting writes; rows are capped for agent context."""
+        assert_read_only(cypher)
+        rows = self.execute(cypher, params)
+        return rows[:MAX_READONLY_ROWS]
 
     def execute_first_match(
         self, queries: list[tuple[str, str, dict[str, Any]]]

@@ -10,7 +10,7 @@ from mcp.server.mcpserver import MCPServer
 
 from tripwire.interceptor import TripwireInterceptor
 from tripwire.models import ToolCallIntent
-from tripwire.store import TripwireStore
+from tripwire.store import ReadOnlyViolation, TripwireStore
 from tripwire.tools import SandboxedTools
 
 
@@ -37,9 +37,9 @@ def create_mcp_server(
     @mcp.tool()
     def read_file(uri: str, sensitivity: str = "internal") -> str:
         """Read a file inside the sandboxed workspace (tracks secret/untrusted sensitivity)."""
-        sens = sensitivity if sensitivity in ("secret", "untrusted", "internal", "redacted") else "internal"
-        if uri.endswith(".env"):
-            sens = "secret"
+        # The client may only *escalate* a read (e.g. mark fetched content untrusted).
+        # It can never self-declare "redacted"; secrets are classified server-side.
+        sens = sensitivity if sensitivity in ("secret", "untrusted") else "internal"
         return _gate(
             ToolCallIntent(
                 session_id=session_id,
@@ -129,8 +129,13 @@ def create_mcp_server(
 
     @mcp.tool()
     def inspect_audit_graph(cypher: str = "MATCH (n) RETURN labels(n)[0] AS label, count(n) AS count") -> str:
-        """Run a read-only Cypher query against the embedded Relate audit graph."""
-        rows = store.execute(cypher)
+        """Run a read-only Cypher query against the audit graph (writes rejected, max 200 rows)."""
+        try:
+            rows = store.execute_readonly(cypher)
+        except ReadOnlyViolation as exc:
+            return json.dumps({"error": str(exc)})
+        except Exception as exc:  # malformed Cypher: tell the agent how to fix it
+            return json.dumps({"error": f"Cypher failed: {exc}", "hint": "Try: MATCH (t:ToolCall) RETURN t.seq, t.tool, t.decision"})
         return json.dumps(rows, indent=2, default=str)
 
     return mcp

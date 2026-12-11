@@ -19,7 +19,7 @@ DEFAULT_POLICIES: list[PolicySpec] = [
 MATCH (pol:Policy {id: 'POL-01', enabled: true})
 MATCH (tc:ToolCall {id: $call_id})-[:SENDS_TO]->(sink:Resource {sensitivity: 'external_sink'})
 MATCH (tc)-[:READS]->(art:Resource)
-MATCH p = (art)-[:DERIVED_FROM*0..6]->(src:Resource {sensitivity: 'secret'})
+MATCH p = (art)-[:DERIVED_FROM*0..20]->(src:Resource {sensitivity: 'secret'})
 RETURN src.uri AS source_uri,
        art.uri AS artifact_uri,
        sink.uri AS sink_uri,
@@ -40,7 +40,7 @@ LIMIT 1
 MATCH (pol:Policy {id: 'POL-02', enabled: true})
 MATCH (tc:ToolCall {id: $call_id})-[:SENDS_TO|WRITES]->(sink:Resource {sensitivity: 'privileged_sink'})
 MATCH (tc)-[:READS]->(art:Resource)
-MATCH p = (art)-[:DERIVED_FROM*0..6]->(src:Resource {sensitivity: 'untrusted'})
+MATCH p = (art)-[:DERIVED_FROM*0..20]->(src:Resource {sensitivity: 'untrusted'})
 RETURN src.uri AS source_uri,
        art.uri AS artifact_uri,
        sink.uri AS sink_uri,
@@ -86,7 +86,9 @@ LIMIT 1
 MATCH (pol:Policy {id: 'POL-04', enabled: true})
 MATCH (a:Agent)-[:EXECUTED]->(tc:ToolCall {id: $call_id})-[:WRITES]->(target:Resource)
 WHERE target.uri ENDS WITH '.env'
+   OR target.uri CONTAINS '.env.'
    OR target.uri CONTAINS '.github/workflows/'
+   OR target.uri CONTAINS '.git/hooks/'
    OR target.uri ENDS WITH 'Makefile'
 OPTIONAL MATCH dp = (parent:Agent)-[:DELEGATED_TO*1..5]->(a)
 OPTIONAL MATCH (s:Session)-[:CONTAINS]->(tc)

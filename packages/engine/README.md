@@ -78,3 +78,10 @@ uv run pytest -q
 The suite covers each attack chain, the benign control (zero false positives),
 concurrent delegation, MCP end-to-end blocking plus self-correction, sandbox
 containment, and fixture reproducibility.
+
+## Security hardening
+
+See "Security model" in the root README. In short: taint cannot be laundered through
+declared `input_uris`, secrets are classified server-side, URIs are canonicalised,
+`inspect_audit_graph` is read-only and row-capped, and the sandbox validates resolved
+paths. Regression tests: `tests/test_security_hardening.py`.
